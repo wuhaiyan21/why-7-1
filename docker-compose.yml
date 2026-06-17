@@ -1,0 +1,45 @@
+version: '3.8'
+
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: md-visualizer-backend
+    volumes:
+      - ./backend:/app
+      - uploads:/app/uploads
+    environment:
+      - PYTHONPATH=/app
+      - MAX_FRAMES=10000
+      - BOND_THRESHOLD=1.6
+    expose:
+      - "8000"
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: md-visualizer-frontend
+    volumes:
+      - frontend-dist:/usr/share/nginx/html
+    environment:
+      - VITE_API_URL=/api
+
+  nginx:
+    image: nginx:alpine
+    container_name: md-visualizer-nginx
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf
+      - frontend-dist:/usr/share/nginx/html
+    depends_on:
+      - backend
+      - frontend
+    restart: unless-stopped
+
+volumes:
+  uploads:
+  frontend-dist:
