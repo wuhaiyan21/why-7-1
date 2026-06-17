@@ -40,8 +40,23 @@ def parse_csv(filepath: str) -> Dict:
     
     total_energy = None
     if has_energy:
-        energy_df = df.groupby('timestep')['energy'].first()
-        total_energy = [float(energy_df.get(ts, 0.0)) for ts in timesteps]
+        energy_sum = df.groupby('timestep')['energy'].sum()
+        energy_first = df.groupby('timestep')['energy'].first()
+        energy_count = df.groupby('timestep')['energy'].count()
+        
+        use_sum = False
+        for ts in timesteps[:min(10, len(timesteps))]:
+            s = energy_sum.get(ts, 0.0)
+            f = energy_first.get(ts, 0.0)
+            c = energy_count.get(ts, 1)
+            if abs(s - f) > 1e-10 and c > 1:
+                use_sum = True
+                break
+        
+        if use_sum:
+            total_energy = [float(energy_sum.get(ts, 0.0)) for ts in timesteps]
+        else:
+            total_energy = [float(energy_first.get(ts, 0.0)) for ts in timesteps]
     
     trajectory_id = str(uuid.uuid4())
     

@@ -22,10 +22,9 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
     container_name: md-visualizer-frontend
-    volumes:
-      - frontend-dist:/usr/share/nginx/html
-    environment:
-      - VITE_API_URL=/api
+    expose:
+      - "80"
+    restart: unless-stopped
 
   nginx:
     image: nginx:alpine
@@ -34,7 +33,6 @@ services:
       - "8080:80"
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf
-      - frontend-dist:/usr/share/nginx/html
     depends_on:
       - backend
       - frontend
@@ -42,4 +40,3 @@ services:
 
 volumes:
   uploads:
-  frontend-dist:

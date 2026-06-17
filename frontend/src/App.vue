@@ -216,6 +216,7 @@ const uploadProgress = ref(0);
 const isDragging = ref(false);
 const hoveredAtom = ref(null);
 const bufferStatus = ref(null);
+const timestepsList = ref([]);
 const speeds = [
  { label: '1x', value: 1 },
  { label: '2x', value: 2 },
@@ -269,6 +270,7 @@ const processFile = async (file) => {
  numFrames.value = response.info.num_frames;
  numAtoms.value = response.info.num_atoms;
  elements.value = response.info.elements;
+ timestepsList.value = response.info.timesteps || [];
  currentFrame.value = 0;
  loadingText.value = '初始化数据...';
  initScene();
@@ -290,6 +292,7 @@ const processFile = async (file) => {
  loading.value = false;
  loadingText.value = '';
  uploadProgress.value = 0;
+ isPlaying.value = false;
  startPlayback();
  }
  catch (error) {
@@ -305,15 +308,20 @@ const initEnergyChart = async () => {
  try {
  const energyData = await getEnergy(trajectoryId.value);
  if (energyData.has_energy && energyChartCanvas.value) {
+ timestepsList.value = energyData.timesteps;
  await nextTick();
  const ctx = energyChartCanvas.value.getContext('2d');
+ const chartData = energyData.timesteps.map((ts, i) => ({
+ x: ts,
+ y: energyData.energy[i]
+ }));
+ const firstTs = energyData.timesteps[0];
  energyChart = new Chart(ctx, {
  type: 'line',
  data: {
- labels: energyData.timesteps,
  datasets: [{
  label: '总能量',
- data: energyData.energy,
+ data: chartData,
  borderColor: '#e94560',
  backgroundColor: 'rgba(233, 69, 96, 0.1)',
  borderWidth: 2,
@@ -325,9 +333,10 @@ const initEnergyChart = async () => {
  options: {
  responsive: true,
  maintainAspectRatio: false,
+ parsing: false,
  interaction: {
  intersect: false,
- mode: 'index'
+ mode: 'nearest'
  },
  plugins: {
  legend: {
@@ -341,16 +350,16 @@ const initEnergyChart = async () => {
  borderColor: '#333',
  borderWidth: 1,
  callbacks: {
- title: (items) => `时间步: ${items[0].label}`,
- label: (item) => `能量: ${item.raw.toFixed(2)}`
+ title: (items) => `时间步: ${items[0].parsed.x}`,
+ label: (item) => `能量: ${item.parsed.y.toFixed(2)}`
  }
  },
  annotation: {
  annotations: {
  currentFrameLine: {
  type: 'line',
- xMin: 0,
- xMax: 0,
+ xMin: firstTs,
+ xMax: firstTs,
  borderColor: '#ffeb3b',
  borderWidth: 2,
  borderDash: [5, 5],
@@ -361,6 +370,7 @@ const initEnergyChart = async () => {
  },
  scales: {
  x: {
+ type: 'linear',
  display: true,
  grid: {
  color: 'rgba(255, 255, 255, 0.1)'
@@ -399,9 +409,10 @@ const initEnergyChart = async () => {
  }
 };
 const updateEnergyChartMarker = () => {
- if (energyChart) {
- energyChart.options.plugins.annotation.annotations.currentFrameLine.xMin = currentFrame.value;
- energyChart.options.plugins.annotation.annotations.currentFrameLine.xMax = currentFrame.value;
+ if (energyChart && timestepsList.value.length > 0) {
+ const ts = timestepsList.value[currentFrame.value] || 0;
+ energyChart.options.plugins.annotation.annotations.currentFrameLine.xMin = ts;
+ energyChart.options.plugins.annotation.annotations.currentFrameLine.xMax = ts;
  energyChart.update('none');
  }
 };

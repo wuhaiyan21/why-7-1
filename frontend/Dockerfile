@@ -2,16 +2,18 @@ FROM node:20-alpine AS builder
 
 WORKDIR /app
 
+RUN apk add --no-cache python3 make g++
+
 COPY package*.json ./
-RUN npm ci
+RUN npm install --no-audit --no-fund || npm install --legacy-peer-deps --no-audit --no-fund
 
 COPY . .
 RUN npm run build
 
-FROM alpine:latest
+FROM nginx:alpine AS runner
 
-WORKDIR /app
+COPY --from=builder /app/dist /usr/share/nginx/html
 
-COPY --from=builder /app/dist /app/dist
+EXPOSE 80
 
-CMD ["sh", "-c", "rm -rf /usr/share/nginx/html/* && cp -r /app/dist/* /usr/share/nginx/html/ && echo 'Frontend files copied successfully' && tail -f /dev/null"]
+CMD ["nginx", "-g", "daemon off;"]
