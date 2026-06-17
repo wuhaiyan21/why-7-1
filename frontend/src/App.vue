@@ -184,7 +184,7 @@
   </div>
 </template>
 
-<script setup>import { ref, onMounted, onUnmounted, watch, nextTick } from 'vue';
+<script setup>import { ref, onMounted, onUnmounted, nextTick } from 'vue';
 import { Chart, registerables } from 'chart.js';
 import annotationPlugin from 'chartjs-plugin-annotation';
 import { MoleculeScene } from './utils/MoleculeScene.js';
@@ -199,7 +199,6 @@ const ELEMENT_COLORS = {
 const viewerContainer = ref(null);
 const threeCanvas = ref(null);
 const energyChartCanvas = ref(null);
-const fileInput = ref(null);
 const trajectoryId = ref(null);
 const filename = ref('');
 const numFrames = ref(0);
@@ -227,6 +226,7 @@ let frameBuffer = null;
 let energyChart = null;
 let animationFrameId = null;
 let lastFrameTime = 0;
+let frameChangeSeq = 0;
 const getElementColor = (element) => {
  return ELEMENT_COLORS[element] || ELEMENT_COLORS.default;
 };
@@ -408,31 +408,39 @@ const initEnergyChart = async () => {
  console.error('Error loading energy data:', error);
  }
 };
-const updateEnergyChartMarker = () => {
+const updateEnergyChartMarker = (frameIndex) => {
  if (energyChart && timestepsList.value.length > 0) {
- const ts = timestepsList.value[currentFrame.value] || 0;
+ const ts = timestepsList.value[frameIndex] ?? 0;
  energyChart.options.plugins.annotation.annotations.currentFrameLine.xMin = ts;
  energyChart.options.plugins.annotation.annotations.currentFrameLine.xMax = ts;
  energyChart.update('none');
  }
 };
+const applyFrameToUI = (frameIndex, frameData) => {
+ currentTimestep.value = frameData.timestep;
+ currentEnergy.value = frameData.energy;
+ updateEnergyChartMarker(frameIndex);
+};
 const updateFrame = async (frameIndex) => {
- if (!frameBuffer || !moleculeScene)
- return;
+ if (!frameBuffer || !moleculeScene) return;
+ if (frameIndex < 0 || frameIndex >= numFrames.value) return;
+ const seq = ++frameChangeSeq;
  const frame = frameBuffer.getFrameSync(frameIndex);
  if (frame) {
  moleculeScene.updateFramePositions(frame);
- currentTimestep.value = frame.timestep;
- currentEnergy.value = frame.energy;
- updateEnergyChartMarker();
+ applyFrameToUI(frameIndex, frame);
  return;
  }
+ try {
  const loadedFrame = await frameBuffer.getFrame(frameIndex, true);
+ if (seq !== frameChangeSeq) return;
  if (loadedFrame) {
  moleculeScene.updateFrame(loadedFrame);
- currentTimestep.value = loadedFrame.timestep;
- currentEnergy.value = loadedFrame.energy;
- updateEnergyChartMarker();
+ applyFrameToUI(frameIndex, loadedFrame);
+ }
+ } catch (error) {
+ if (seq !== frameChangeSeq) return;
+ console.error('Frame load error:', error);
  }
 };
 const startPlayback = () => {
@@ -484,6 +492,7 @@ const goToLast = () => {
 };
 const handleSliderInput = (event) => {
  const frame = parseInt(event.target.value);
+ currentFrame.value = frame;
  updateFrame(frame);
 };
 const handleSliderChange = (event) => {
@@ -511,11 +520,6 @@ const toggleAxes = () => {
  moleculeScene.toggleAxes();
  }
 };
-watch(currentFrame, (newFrame) => {
- if (!isPlaying.value) {
- updateFrame(newFrame);
- }
-});
 onMounted(() => {
  initScene();
 });
