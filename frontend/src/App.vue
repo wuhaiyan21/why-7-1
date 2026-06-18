@@ -226,12 +226,29 @@ let frameBuffer = null;
 let energyChart = null;
 let animationFrameId = null;
 let lastFrameTime = 0;
-let frameChangeSeq = 0;
+const frameRequestSeq = new Map();
+let latestTargetFrame = 0;
 const getElementColor = (element) => {
  return ELEMENT_COLORS[element] || ELEMENT_COLORS.default;
 };
 const isElementVisible = (element) => {
  return moleculeScene ? moleculeScene.isElementVisible(element) : true;
+};
+const clampFrame = (idx) => {
+ if (!Number.isFinite(idx)) return 0;
+ const n = numFrames.value || 0;
+ if (n <= 0) return 0;
+ return Math.max(0, Math.min(n - 1, Math.floor(idx)));
+};
+const getTimestepForFrame = (idx) => {
+ const safe = clampFrame(idx);
+ const arr = timestepsList.value || [];
+ if (safe < arr.length) {
+   const v = arr[safe];
+   if (v === null || v === undefined) return 0;
+   return Number(v) || 0;
+ }
+ return 0;
 };
 const initScene = () => {
  if (viewerContainer.value && !moleculeScene) {
@@ -267,15 +284,21 @@ const processFile = async (file) => {
  uploadProgress.value = progress;
  });
  trajectoryId.value = response.trajectory_id;
- numFrames.value = response.info.num_frames;
- numAtoms.value = response.info.num_atoms;
- elements.value = response.info.elements;
- timestepsList.value = response.info.timesteps || [];
+ numFrames.value = Math.max(1, response.info.num_frames || 0);
+ numAtoms.value = response.info.num_atoms || 0;
+ elements.value = response.info.elements || [];
+ timestepsList.value = Array.isArray(response.info.timesteps) ? response.info.timesteps : [];
  currentFrame.value = 0;
+ currentTimestep.value = getTimestepForFrame(0);
+ currentEnergy.value = null;
+ latestTargetFrame = 0;
+ frameRequestSeq.clear();
  loadingText.value = '初始化数据...';
  initScene();
+ const bufSize = Math.min(300, Math.max(100, Math.floor(10000 / Math.max(1, numAtoms.value))));
  frameBuffer = new FrameBuffer(trajectoryId.value, numFrames.value, {
- bufferSize: Math.min(200, Math.max(50, Math.floor(5000 / numAtoms.value))),
+ bufferSize: bufSize,
+ prefetchAhead: Math.min(60, Math.max(20, Math.floor(bufSize * 0.3))),
  onBufferUpdate: (status) => {
  bufferStatus.value = status;
  }
@@ -284,8 +307,7 @@ const processFile = async (file) => {
  const firstFrame = await frameBuffer.getFrame(0, true);
  if (firstFrame && moleculeScene) {
  moleculeScene.updateFrame(firstFrame);
- currentTimestep.value = firstFrame.timestep;
- currentEnergy.value = firstFrame.energy;
+ applyFrameToUI(0, firstFrame);
  }
  loadingText.value = '加载能量数据...';
  await initEnergyChart();
@@ -307,15 +329,24 @@ const processFile = async (file) => {
 const initEnergyChart = async () => {
  try {
  const energyData = await getEnergy(trajectoryId.value);
- if (energyData.has_energy && energyChartCanvas.value) {
+ if (energyData.has_energy && energyChartCanvas.value && Array.isArray(energyData.timesteps) && energyData.timesteps.length > 0) {
  timestepsList.value = energyData.timesteps;
  await nextTick();
  const ctx = energyChartCanvas.value.getContext('2d');
- const chartData = energyData.timesteps.map((ts, i) => ({
- x: ts,
- y: energyData.energy[i]
- }));
- const firstTs = energyData.timesteps[0];
+ const validCount = Math.min(energyData.timesteps.length, energyData.energy ? energyData.energy.length : 0);
+ const chartData = [];
+ for (let i = 0; i < validCount; i++) {
+ const ts = Number(energyData.timesteps[i]);
+ const ev = Number(energyData.energy[i]);
+ if (Number.isFinite(ts) && Number.isFinite(ev)) {
+ chartData.push({ x: ts, y: ev });
+ }
+ }
+ if (energyChart) {
+ energyChart.destroy();
+ energyChart = null;
+ }
+ const firstTs = chartData.length > 0 ? chartData[0].x : 0;
  energyChart = new Chart(ctx, {
  type: 'line',
  data: {
@@ -334,14 +365,14 @@ const initEnergyChart = async () => {
  responsive: true,
  maintainAspectRatio: false,
  parsing: false,
+ normalized: true,
+ animation: false,
  interaction: {
  intersect: false,
  mode: 'nearest'
  },
  plugins: {
- legend: {
- display: false
- },
+ legend: { display: false },
  tooltip: {
  enabled: true,
  backgroundColor: 'rgba(0, 0, 0, 0.9)',
@@ -350,8 +381,14 @@ const initEnergyChart = async () => {
  borderColor: '#333',
  borderWidth: 1,
  callbacks: {
- title: (items) => `时间步: ${items[0].parsed.x}`,
- label: (item) => `能量: ${item.parsed.y.toFixed(2)}`
+ title: (items) => {
+ const p = items[0]?.parsed;
+ return p ? `时间步: ${p.x}` : '';
+ },
+ label: (item) => {
+ const p = item?.parsed;
+ return p ? `能量: ${Number(p.y).toFixed(2)}` : '';
+ }
  }
  },
  annotation: {
@@ -372,36 +409,20 @@ const initEnergyChart = async () => {
  x: {
  type: 'linear',
  display: true,
- grid: {
- color: 'rgba(255, 255, 255, 0.1)'
- },
- ticks: {
- color: '#888',
- maxTicksLimit: 6
- },
- title: {
- display: true,
- text: '时间步',
- color: '#888'
- }
+ grid: { color: 'rgba(255, 255, 255, 0.1)' },
+ ticks: { color: '#888', maxTicksLimit: 6 },
+ title: { display: true, text: '时间步', color: '#888' }
  },
  y: {
  display: true,
- grid: {
- color: 'rgba(255, 255, 255, 0.1)'
- },
- ticks: {
- color: '#888'
- },
- title: {
- display: true,
- text: '能量',
- color: '#888'
- }
+ grid: { color: 'rgba(255, 255, 255, 0.1)' },
+ ticks: { color: '#888' },
+ title: { display: true, text: '能量', color: '#888' }
  }
  }
  }
  });
+ updateEnergyChartMarker(currentFrame.value);
  }
  }
  catch (error) {
@@ -409,38 +430,56 @@ const initEnergyChart = async () => {
  }
 };
 const updateEnergyChartMarker = (frameIndex) => {
- if (energyChart && timestepsList.value.length > 0) {
- const ts = timestepsList.value[frameIndex] ?? 0;
- energyChart.options.plugins.annotation.annotations.currentFrameLine.xMin = ts;
- energyChart.options.plugins.annotation.annotations.currentFrameLine.xMax = ts;
+ if (!energyChart) return;
+ const safeIdx = clampFrame(frameIndex);
+ const ts = getTimestepForFrame(safeIdx);
+ try {
+ const ann = energyChart.options.plugins?.annotation?.annotations?.currentFrameLine;
+ if (ann) {
+ ann.xMin = ts;
+ ann.xMax = ts;
+ }
  energyChart.update('none');
+ } catch (e) {
+ console.error('Chart marker update error:', e);
  }
 };
 const applyFrameToUI = (frameIndex, frameData) => {
- currentTimestep.value = frameData.timestep;
- currentEnergy.value = frameData.energy;
- updateEnergyChartMarker(frameIndex);
+ const safeIdx = clampFrame(frameIndex);
+ if (!frameData) return;
+ const ts = Number(frameData.timestep);
+ currentTimestep.value = Number.isFinite(ts) ? ts : getTimestepForFrame(safeIdx);
+ if (frameData.energy === null || frameData.energy === undefined || !Number.isFinite(Number(frameData.energy))) {
+ currentEnergy.value = null;
+ } else {
+ currentEnergy.value = Number(frameData.energy);
+ }
+ updateEnergyChartMarker(safeIdx);
 };
 const updateFrame = async (frameIndex) => {
  if (!frameBuffer || !moleculeScene) return;
- if (frameIndex < 0 || frameIndex >= numFrames.value) return;
- const seq = ++frameChangeSeq;
- const frame = frameBuffer.getFrameSync(frameIndex);
+ const safeIdx = clampFrame(frameIndex);
+ latestTargetFrame = safeIdx;
+ const frame = frameBuffer.getFrameSync(safeIdx);
  if (frame) {
  moleculeScene.updateFramePositions(frame);
- applyFrameToUI(frameIndex, frame);
+ applyFrameToUI(safeIdx, frame);
  return;
  }
+ const mySeq = (frameRequestSeq.get(safeIdx) || 0) + 1;
+ frameRequestSeq.set(safeIdx, mySeq);
  try {
- const loadedFrame = await frameBuffer.getFrame(frameIndex, true);
- if (seq !== frameChangeSeq) return;
- if (loadedFrame) {
+ const loadedFrame = await frameBuffer.getFrame(safeIdx, true);
+ const currentSeq = frameRequestSeq.get(safeIdx) || 0;
+ if (mySeq !== currentSeq) return;
+ if (!loadedFrame) return;
+ if (latestTargetFrame !== safeIdx) return;
+ if (moleculeScene) {
  moleculeScene.updateFrame(loadedFrame);
- applyFrameToUI(frameIndex, loadedFrame);
  }
+ applyFrameToUI(safeIdx, loadedFrame);
  } catch (error) {
- if (seq !== frameChangeSeq) return;
- console.error('Frame load error:', error);
+ console.error('Frame load error (idx=' + safeIdx + '):', error);
  }
 };
 const startPlayback = () => {
@@ -452,7 +491,8 @@ const startPlayback = () => {
  const interval = 1000 / (30 * currentSpeed.value);
  if (timestamp - lastFrameTime >= interval) {
  lastFrameTime = timestamp;
- const nextFrame = (currentFrame.value + 1) % numFrames.value;
+ const total = numFrames.value || 1;
+ const nextFrame = (clampFrame(currentFrame.value) + 1) % total;
  currentFrame.value = nextFrame;
  updateFrame(nextFrame);
  }
@@ -469,13 +509,13 @@ const setSpeed = (speed) => {
 };
 const prevFrame = () => {
  isPlaying.value = false;
- const prev = Math.max(0, currentFrame.value - 1);
+ const prev = clampFrame(currentFrame.value - 1);
  currentFrame.value = prev;
  updateFrame(prev);
 };
 const nextFrame = () => {
  isPlaying.value = false;
- const next = Math.min(numFrames.value - 1, currentFrame.value + 1);
+ const next = clampFrame(currentFrame.value + 1);
  currentFrame.value = next;
  updateFrame(next);
 };
@@ -486,17 +526,19 @@ const goToFirst = () => {
 };
 const goToLast = () => {
  isPlaying.value = false;
- const last = numFrames.value - 1;
+ const last = clampFrame((numFrames.value || 1) - 1);
  currentFrame.value = last;
  updateFrame(last);
 };
 const handleSliderInput = (event) => {
- const frame = parseInt(event.target.value);
+ const raw = parseInt(event.target.value);
+ const frame = clampFrame(raw);
  currentFrame.value = frame;
  updateFrame(frame);
 };
 const handleSliderChange = (event) => {
- const frame = parseInt(event.target.value);
+ const raw = parseInt(event.target.value);
+ const frame = clampFrame(raw);
  currentFrame.value = frame;
  updateFrame(frame);
 };
@@ -536,5 +578,6 @@ onUnmounted(() => {
  if (energyChart) {
  energyChart.destroy();
  }
+ frameRequestSeq.clear();
 });
 </script>
